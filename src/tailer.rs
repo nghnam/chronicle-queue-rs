@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::queue::Inner;
-use crate::store::{DATA_START, Record, StoreFile};
+use crate::store::{DATA_START, Index, Record, StoreFile};
 
 /// Reads a queue's excerpts (Java `ExcerptTailer`). Tailers poll: a read that finds nothing
 /// returns `None`, and the excerpt is returned once it is written (T-1).
@@ -67,6 +67,63 @@ impl Tailer {
             }
         }
         Ok(false)
+    }
+
+    /// Positions the tailer at `index` (T-3). False, leaving the tailer where it was, when that
+    /// excerpt does not exist (yet).
+    pub fn move_to_index(&mut self, index: u64) -> Result<bool> {
+        let rc = self.queue.roll_cycle;
+        let (cycle, seq) = (rc.to_cycle(index), rc.to_sequence(index));
+        let Some(mut store) = self.queue.open_store(cycle, false)? else {
+            return Ok(false);
+        };
+        match Index::new(rc).find(&mut store, seq)? {
+            Some(pos) => {
+                self.store = Some(store);
+                self.pos = pos;
+                self.seq = seq;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Positions the tailer at the start of `cycle` (T-3). False when it has no file.
+    pub fn move_to_cycle(&mut self, cycle: u32) -> Result<bool> {
+        match self.queue.open_store(cycle, false)? {
+            Some(store) => {
+                self.store = Some(store);
+                self.pos = DATA_START;
+                self.seq = 0;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Positions the tailer at the first excerpt (T-3).
+    pub fn to_start(&mut self) -> Result<()> {
+        self.store = None;
+        self.pos = DATA_START;
+        self.seq = 0;
+        self.open_first()?;
+        Ok(())
+    }
+
+    /// Positions the tailer after the last excerpt: the next forward read returns only excerpts
+    /// written later (T-3).
+    pub fn to_end(&mut self) -> Result<()> {
+        let Some(&last) = self.queue.cycles()?.last() else {
+            self.store = None;
+            return Ok(());
+        };
+        if let Some(mut store) = self.queue.open_store(last, false)? {
+            let (pos, seq, _) = Index::new(self.queue.roll_cycle).end(&mut store)?;
+            self.store = Some(store);
+            self.pos = pos;
+            self.seq = seq;
+        }
+        Ok(())
     }
 
     /// Finds the next excerpt; returns (position, length, next position) without consuming it.

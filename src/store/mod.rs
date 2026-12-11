@@ -23,6 +23,9 @@ use memmap2::{Mmap, MmapMut, MmapOptions};
 
 use crate::error::{Error, Result};
 
+mod index;
+pub use index::Index;
+
 /// Bit 31: the excerpt is being written.
 pub const NOT_COMPLETE: u32 = 0x8000_0000;
 /// Bit 30: a metadata excerpt (the queue's own records).

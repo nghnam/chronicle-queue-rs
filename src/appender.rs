@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::queue::Inner;
-use crate::store::{DATA_START, Record, StoreFile};
+use crate::store::{DATA_START, Index, Record, StoreFile};
 
 /// Where this appender's cycle file ends: the next write position and sequence number.
 struct Cursor {
@@ -59,7 +59,9 @@ impl Appender {
         let rc = queue.roll_cycle;
         let cursor = self.cursor.as_mut().expect("roll_to opened the cycle");
         catch_up(cursor)?;
-        cursor.pos = cursor.store.append(cursor.pos, payload, false)?;
+        let (_, next) =
+            Index::new(rc).append(&mut cursor.store, cursor.pos, cursor.seq, payload)?;
+        cursor.pos = next;
         let index = rc.to_index(cursor.store.cycle(), cursor.seq);
         cursor.seq += 1;
         self.last_index = Some(index);
@@ -107,11 +109,9 @@ impl Appender {
             }
             Err(e) => return Err(e),
         };
-        let mut cursor = Cursor {
-            store,
-            pos: DATA_START,
-            seq: 0,
-        };
+        let mut store = store;
+        let (pos, seq, _) = Index::new(queue.roll_cycle).end(&mut store)?;
+        let mut cursor = Cursor { store, pos, seq };
         catch_up(&mut cursor)?;
         self.cursor = Some(cursor);
         Ok(())

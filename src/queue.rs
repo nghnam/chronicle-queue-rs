@@ -8,7 +8,7 @@ use crate::appender::Appender;
 use crate::error::{Error, Result};
 use crate::metadata::Metadata;
 use crate::roll_cycle::RollCycle;
-use crate::store::{DATA_START, MIN_BLOCK_SIZE, Record, StoreFile};
+use crate::store::{Index, MIN_BLOCK_SIZE, StoreFile};
 use crate::tailer::Tailer;
 use crate::time::{SystemTimeProvider, TimeProvider};
 
@@ -128,17 +128,9 @@ impl Inner {
         }
     }
 
-    /// How many excerpts a cycle holds, and where its data ends.
+    /// How many excerpts a cycle holds (I-3), found through the index.
     pub(crate) fn count(&self, store: &mut StoreFile) -> Result<u64> {
-        let mut pos = DATA_START;
-        let mut n = 0;
-        while let Record::Excerpt { metadata, next, .. } = store.read_at(pos)? {
-            if !metadata {
-                n += 1;
-            }
-            pos = next;
-        }
-        Ok(n)
+        Ok(Index::new(self.roll_cycle).end(store)?.1)
     }
 }
 
