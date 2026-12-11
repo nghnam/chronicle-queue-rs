@@ -24,7 +24,9 @@ use memmap2::{Mmap, MmapMut, MmapOptions};
 use crate::error::{Error, Result};
 
 mod index;
+mod named;
 pub use index::Index;
+pub use named::NamedPosition;
 
 /// Bit 31: the excerpt is being written.
 pub const NOT_COMPLETE: u32 = 0x8000_0000;
