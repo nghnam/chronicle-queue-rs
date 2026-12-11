@@ -404,3 +404,38 @@ fn parse_time(pattern: &str, text: &str) -> Option<i64> {
     }
     Some(days * DAY as i64 + ((h * 60 + mi) * 60 + s) * 1000)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_days_round_trip_across_centuries_and_leap_days() {
+        for days in (-800_000..800_000).step_by(997) {
+            let (y, m, d) = civil_from_days(days);
+            assert_eq!(days_from_civil(y, m, d), days);
+        }
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
+        assert_eq!(
+            civil_from_days(days_from_civil(2100, 3, 1) - 1),
+            (2100, 2, 28)
+        );
+    }
+
+    #[test]
+    fn patterns_tokenise_quotes_and_reject_impossible_dates() {
+        assert_eq!(
+            format_time("yyyy-MM-dd'T'HH:mm:ss", 1_000),
+            "1970-01-01T00:00:01"
+        );
+        assert_eq!(
+            parse_time("yyyyMMdd", "20240229"),
+            Some(19_782 * DAY as i64)
+        );
+        assert_eq!(parse_time("yyyyMMdd", "20230229"), None);
+        assert_eq!(parse_time("yyyyMMdd-HH", "20230101-24"), None);
+        assert_eq!(parse_time("yyyyMMdd'X'", "20230101"), None);
+        assert_eq!(parse_time("yyyyMMdd", "2023010a"), None);
+    }
+}
