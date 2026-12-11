@@ -79,7 +79,7 @@ impl QueueBuilder {
                 time: self.time,
                 block_size: self.block_size.max(MIN_BLOCK_SIZE),
                 read_only: self.read_only,
-                write_lock: Mutex::new(()),
+                write_lock: Mutex::new(None),
             }),
         })
     }
@@ -92,11 +92,45 @@ pub(crate) struct Inner {
     pub(crate) time: Arc<dyn TimeProvider>,
     pub(crate) block_size: u64,
     pub(crate) read_only: bool,
-    /// Serialises this process's appenders.
-    pub(crate) write_lock: Mutex<()>,
+    /// Serialises this process's appenders; holds the open `queue.lock` file once used.
+    pub(crate) write_lock: Mutex<Option<fs::File>>,
+}
+
+/// The file every appender of every process locks while writing (A-4).
+pub const LOCK_FILE: &str = "queue.lock";
+
+/// Held while an appender writes: this process's mutex plus an exclusive lock on `queue.lock`.
+pub(crate) struct WriteGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Option<fs::File>>,
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(f) = self.guard.as_ref() {
+            let _ = f.unlock();
+        }
+    }
 }
 
 impl Inner {
+    /// Takes the write lock: other threads of this process, then other processes (A-4). A
+    /// thread that panicked while holding it left nothing half-done that recovery (A-5) cannot
+    /// handle, so a poisoned mutex is taken over.
+    pub(crate) fn lock_for_write(&self) -> Result<WriteGuard<'_>> {
+        let mut guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.dir.join(LOCK_FILE))?;
+            *guard = Some(f);
+        }
+        guard.as_ref().expect("opened above").lock()?;
+        Ok(WriteGuard { guard })
+    }
+
     pub(crate) fn cycle_path(&self, cycle: u32) -> PathBuf {
         self.dir.join(self.roll_cycle.file_name(cycle, self.epoch))
     }
