@@ -1,0 +1,7 @@
+{
+ "check": "clippy",
+ "command": "cargo clippy --all-targets --message-format=short",
+ "updated": "2026-12-11T02:49:59+00:00",
+ "total": 0,
+ "findings": {}
+}

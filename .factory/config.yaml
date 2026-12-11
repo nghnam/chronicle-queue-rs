@@ -1,0 +1,132 @@
+# Software factory settings for this repository. Every key is optional; see the
+# factory's docs/reference.md ("Configure a project") for the full reference.
+
+# Names the state directory: ~/.local/share/factory/<name> (override with `home:` or $FACTORY_HOME).
+name: "chronicle-queue-rs"
+
+# Markdown files holding task contracts (fenced ```yaml lists), and globs never read as backlog.
+plans: ["docs/plans/**/*.md"]
+exclude: []
+
+# trunk: dev                  # factory PRs build on and target this branch (default: the checkout's branch)
+# land:                       # factory land and factory promote; absent, neither runs
+#   release: main             # the promotion PR's base; only a human merges into it
+#   method: squash            # how factory land merges into the trunk: squash | merge | rebase
+#   max_holds: 2              # HOLDs sent back for rework per fresh build; the next one waits for a human
+#   require_checks: true      # a head needs at least one finished, passing CI check
+
+# Paths a `test` step may write (globs); required by a flow that has one.
+test_paths: ["tests/**"]
+
+# Repository guidance appended to every agent's system prompt: the first file that exists.
+guidance: ["AGENTS.md", "CLAUDE.md"]
+
+# Uncomment to require a session log entry (<dir>/<today>-<task id>.md) in every task.
+# session_log: docs/sessions
+
+# Uncomment to require every task to add a new end-to-end test, and to run it.
+# e2e:
+#   dir: tests/e2e/            # new tests must be added directly under this directory
+#   language: python           # rust (#[test] fns) | python (def test_*)
+#   run_new: "pytest {path}::{name}"     # {target} = file stem, {name} = test fn, {path} = repo-relative file
+#   run_all: "pytest tests/e2e"
+#   run_all_when: ["^src/core/"]         # changed-path regexes that run the whole suite instead
+
+# Commands for the unit_tests gate (omit for none).
+unit_tests: ["cargo fmt --check", "cargo test --lib"]
+
+# Models and step limits per role (plan, test, build, review, verify), over the shipped prompts' defaults.
+# A whole prompt can be replaced with .factory/agents/<planner|tester|builder|reviewer|verifier>.md.
+# models: {review: "openrouter:z-ai/glm-5.3"}
+# max_steps: {build: 150}
+
+# Agent flows: named step lists, chosen with `flow:` or per run with `factory run --flow NAME`.
+# The built-in `default` is plan, build, review, gates, verify. Steps follow
+# [plan]? [test]? build+ (review | gates)* [verify]?; a gates step goes after the last review when omitted.
+# flow: default
+# strict: test step, resumed builds, gates first, a proving review.
+# A build step can build several candidates (2 to 5): the first attempt builds them one after
+# another and the gates judge each; later attempts and reworks build one change.
+# flows:
+#   candidate-flow:
+#     - plan
+#     - {kind: build, candidates: 3}
+#     - gates
+#     - review
+#     - verify
+# flow: strict
+# flows:
+#   gates-first: [plan, build, gates, review, verify]   # reviewers only see changes that pass the gates
+#   lean: [build, review]                  # no planner and no verifier report; the gates still decide
+
+# Extra regexes the agents' `run` tool refuses (git push/commit, sudo, gh, terraform apply… are built in).
+# A contract whose verification runs one is done by hand: `factory run` refuses it.
+# denied_commands: ["\\bkubectl\\s+delete\\b"]
+
+# Directories the agents may also read (never write) by absolute path: dependency sources.
+# dependency_sources: ["~/.cargo/registry/src", "~/.cargo/git/checkouts", "~/.rustup/toolchains"]
+
+# What the bubblewrap sandbox exposes; the defaults mount rustup/cargo and uv if present.
+# sandbox:
+#   ro_binds: ["~/.rustup", "~/.local/bin", "~/.local/share/uv"]
+#   rw_binds: ["~/.cargo"]
+#   env: {CARGO_TARGET_DIR: "{cache}/target", UV_CACHE_DIR: "{cache}/uv"}
+
+# ---------------------------------------------------------------------------------------------
+# The control plane. Delivery agents work inside these rules and can never change them: the
+# config is read from the main checkout, and `.factory/**` is protected. `factory policies` shows
+# what is in force; `factory scan` surveys the repository and suggests zones.
+
+# Globs no factory candidate may change. Files a gate command runs (the Makefile behind
+# `make verify`, a script a gate names) are protected automatically.
+# protected: [".factory/**", ".github/workflows/**", "tools/verify/**"]
+
+# Risk zones, first match wins. implement: agents change freely; review_required: the PR names the
+# owners; human_led: the zones gate fails any change there, and a task scoped into it is refused.
+# zones:
+#   red:    {paths: ["src/payments/**", "src/auth/**", "migrations/**"], autonomy: human_led, owners: ["@payments-team"]}
+#   yellow: {paths: ["src/orders/**", "src/api/**"], autonomy: review_required, owners: ["@backend-team"]}
+
+# Baseline + ratchet: legacy findings may shrink, never grow. `factory baseline create` records
+# today's findings in .factory/baseline/<name>.json (commit it); the ratchet gate fails any new one.
+# ratchet:
+#   ruff: "uv run ruff check --output-format=concise ."
+#   mypy: "uv run mypy src/ --no-error-summary"
+#   cycles: {command: "uv run lint-imports", pattern: "^(?P<msg>.+ -> .+)$"}
+
+# The decision registry: each decision has an id, the gate that enforces it, and an owner.
+# policies:
+#   - {id: ARCH-001, description: "Domain never imports infrastructure", gate: cycles, owner: backend-team}
+#   - {id: SEC-001, description: "No secrets in source", gate: protected_paths, owner: security-team}
+
+# Model routing: the strong model plans, writes tests and reviews; the weak model builds what the
+# contract already decided. A weak build escalates to the strong model after `escalate_after`
+# attempts, or as soon as it makes no progress.
+# routing:
+#   weak: "openrouter:qwen/qwen3-coder"
+#   strong: "anthropic:claude-opus-5-5"
+#   build: {low: weak, medium: weak, high: strong}
+#   escalate_after: 2
+
+# Known failure patterns (from `factory retrospect`) shown to the plan, test, build and review steps.
+# knowledge_in_prompts: 8
+
+# --- chronicle-queue-rs settings (locked 2026-12-11) ---
+flow: strict
+e2e:
+  dir: tests/
+  language: rust
+  run_new: "cargo test --test {target} {name} -- --exact"
+  run_all: "cargo test --tests"
+  run_all_when: ["^src/store/", "^Cargo.toml$"]
+protected: [".factory/**", "docs/spec/**", ".github/workflows/**"]
+zones:
+  store: {paths: ["src/store/**"], autonomy: review_required, owners: ["@nghnam"]}
+ratchet:
+  clippy: "cargo clippy --all-targets --message-format=short"
+policies:
+  - {id: SPEC-001, description: "docs/spec is the human-owned specification; tasks never edit it", gate: protected_paths, owner: "@nghnam"}
+  - {id: FMT-001, description: "Code is rustfmt-formatted", gate: unit_tests, owner: "@nghnam"}
+  - {id: LINT-001, description: "No new clippy warnings", gate: clippy, owner: "@nghnam"}
+  - {id: SCOPE-001, description: "A task changes only the paths in its contract's scope", gate: scope, owner: "@nghnam"}
+  - {id: STORE-001, description: "Changes to the store file format get the owner's review", gate: zones, owner: "@nghnam"}
