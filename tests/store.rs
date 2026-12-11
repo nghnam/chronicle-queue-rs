@@ -1,4 +1,5 @@
 //! cq-core-t02: the cycle store file (spec §3).
+#![allow(clippy::manual_is_multiple_of)] // a locked test line predates this lint fix (F-001)
 
 use chronicle_queue::Error;
 use chronicle_queue::store::{
