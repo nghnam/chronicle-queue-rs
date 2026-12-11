@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::queue::Inner;
-use crate::store::{DATA_START, Index, Record, StoreFile};
+use crate::store::{DATA_START, Index, NamedPosition, Record, StoreFile};
 
 /// Which way reads move (Java `TailerDirection`, T-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,7 +53,12 @@ pub struct Tailer {
     before_start: bool,
     direction: TailerDirection,
     state: TailerState,
+    /// A named tailer's persisted position (T-7).
+    named: Option<NamedPosition>,
 }
+
+/// The directory named tailers keep their positions in (T-7).
+pub const TAILERS_DIR: &str = "tailers";
 
 /// What reading the current excerpt does to the cursor.
 #[derive(Clone, Copy)]
@@ -75,7 +80,30 @@ impl Tailer {
             before_start: false,
             direction: TailerDirection::Forward,
             state: TailerState::Uninitialised,
+            named: None,
         }
+    }
+
+    pub(crate) fn named(queue: Arc<Inner>, id: &str) -> Result<Tailer> {
+        let position = NamedPosition::open(&queue.dir.join(TAILERS_DIR), id)?;
+        let saved = position.load();
+        let mut tailer = Tailer::new(queue);
+        if let Some(index) = saved {
+            tailer.resume_at(index)?;
+        }
+        tailer.named = Some(position);
+        Ok(tailer)
+    }
+
+    /// Positions the cursor at `index` even when that excerpt is not written yet (a named
+    /// tailer that had read everything); falls back to the start when its cycle is gone.
+    fn resume_at(&mut self, index: u64) -> Result<()> {
+        let rc = self.queue.roll_cycle;
+        match self.queue.open_store(rc.to_cycle(index), false)? {
+            Some(store) => self.enter(store, rc.to_sequence(index), None),
+            None => self.to_start()?,
+        }
+        Ok(())
     }
 
     /// Sets the direction reads move in (T-4); the cursor does not move.
@@ -361,6 +389,11 @@ impl Tailer {
                 }
             }
             Step::Stay => {}
+        }
+        if let (Some(named), Some(store)) = (&self.named, &self.store)
+            && !self.before_start
+        {
+            named.save(self.queue.roll_cycle.to_index(store.cycle(), self.seq));
         }
     }
 }

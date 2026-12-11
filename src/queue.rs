@@ -182,6 +182,12 @@ impl ChronicleQueue {
         Ok(Tailer::new(self.inner.clone()))
     }
 
+    /// A tailer whose position persists under `id` in the queue directory (T-7): a new tailer
+    /// with the same id, in this or another process, resumes after the last excerpt read.
+    pub fn create_tailer_named(&self, id: &str) -> Result<Tailer> {
+        Tailer::named(self.inner.clone(), id)
+    }
+
     /// The lowest cycle with a file (Q-3).
     pub fn first_cycle(&self) -> Result<Option<u32>> {
         Ok(self.inner.cycles()?.first().copied())
