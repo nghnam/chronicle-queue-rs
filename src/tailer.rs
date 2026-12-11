@@ -45,6 +45,9 @@ pub struct Tailer {
     queue: Arc<Inner>,
     index: Index,
     store: Option<StoreFile>,
+    /// The cycle file the tailer was in before `store`, kept open so moving back and forth between
+    /// two cycles (seeks, direction changes) opens nothing.
+    spare: Option<StoreFile>,
     /// The sequence of the excerpt the next read returns.
     seq: u64,
     /// The file position of `seq`, when known (forward reads keep it current).
@@ -75,6 +78,7 @@ impl Tailer {
             queue,
             index,
             store: None,
+            spare: None,
             seq: 0,
             pos: None,
             before_start: false,
@@ -142,7 +146,33 @@ impl Tailer {
         }
     }
 
+    /// The open file of `cycle`: the current or the spare one when it is that cycle, else opened.
+    /// The caller passes it to `enter` or `put_back`.
+    fn take_store(&mut self, cycle: u32) -> Result<Option<StoreFile>> {
+        if self.store.as_ref().is_some_and(|s| s.cycle() == cycle) {
+            return Ok(self.store.take());
+        }
+        if self.spare.as_ref().is_some_and(|s| s.cycle() == cycle) {
+            return Ok(self.spare.take());
+        }
+        self.queue.open_store(cycle, false)
+    }
+
+    /// Returns a store `take_store` gave out without entering it.
+    fn put_back(&mut self, store: StoreFile) {
+        if self.store.is_none() {
+            self.store = Some(store);
+        } else {
+            self.spare = Some(store);
+        }
+    }
+
     fn enter(&mut self, store: StoreFile, seq: u64, pos: Option<u64>) {
+        if let Some(old) = self.store.take()
+            && old.cycle() != store.cycle()
+        {
+            self.spare = Some(old);
+        }
         self.store = Some(store);
         self.seq = seq;
         self.pos = pos;
@@ -152,7 +182,7 @@ impl Tailer {
 
     fn open_first(&mut self) -> Result<bool> {
         for cycle in self.queue.cycles()? {
-            if let Some(store) = self.queue.open_store(cycle, false)? {
+            if let Some(store) = self.take_store(cycle)? {
                 self.enter(store, 0, Some(DATA_START));
                 return Ok(true);
             }
@@ -165,25 +195,30 @@ impl Tailer {
     pub fn move_to_index(&mut self, index: u64) -> Result<bool> {
         let rc = self.queue.roll_cycle;
         let (cycle, seq) = (rc.to_cycle(index), rc.to_sequence(index));
-        let Some(mut store) = self.queue.open_store(cycle, false)? else {
+        let Some(mut store) = self.take_store(cycle)? else {
             self.state = TailerState::CycleNotFound;
             return Ok(false);
         };
-        match self.index.find(&mut store, seq)? {
-            Some(pos) => {
+        match self.index.find(&mut store, seq) {
+            Ok(Some(pos)) => {
                 self.enter(store, seq, Some(pos));
                 Ok(true)
             }
-            None => {
+            Ok(None) => {
+                self.put_back(store);
                 self.state = TailerState::NotReachedInCycle;
                 Ok(false)
+            }
+            Err(e) => {
+                self.put_back(store);
+                Err(e)
             }
         }
     }
 
     /// Positions the tailer at the start of `cycle` (T-3). False when it has no file.
     pub fn move_to_cycle(&mut self, cycle: u32) -> Result<bool> {
-        match self.queue.open_store(cycle, false)? {
+        match self.take_store(cycle)? {
             Some(store) => {
                 self.enter(store, 0, Some(DATA_START));
                 Ok(true)
@@ -197,7 +232,9 @@ impl Tailer {
 
     /// Positions the tailer at the first excerpt (T-3).
     pub fn to_start(&mut self) -> Result<()> {
-        self.store = None;
+        if let Some(old) = self.store.take() {
+            self.spare = Some(old);
+        }
         self.state = TailerState::Uninitialised;
         self.open_first()?;
         Ok(())
@@ -211,7 +248,7 @@ impl Tailer {
             self.state = TailerState::Uninitialised;
             return Ok(());
         };
-        if let Some(mut store) = self.queue.open_store(last, false)? {
+        if let Some(mut store) = self.take_store(last)? {
             let (pos, count, _) = self.index.end(&mut store)?;
             self.enter(store, count, Some(pos));
         }
@@ -279,7 +316,7 @@ impl Tailer {
         let current = self.cycle().unwrap_or(0);
         for cycle in self.queue.cycles()? {
             if cycle > current
-                && let Some(store) = self.queue.open_store(cycle, false)?
+                && let Some(store) = self.take_store(cycle)?
             {
                 self.enter(store, 0, Some(DATA_START));
                 return Ok(true);
@@ -299,13 +336,14 @@ impl Tailer {
                     if cycle >= current {
                         continue;
                     }
-                    if let Some(mut store) = self.queue.open_store(cycle, false)? {
+                    if let Some(mut store) = self.take_store(cycle)? {
                         let (_, count, _) = self.index.end(&mut store)?;
                         if count > 0 {
                             self.enter(store, count - 1, None);
                             found = true;
                             break;
                         }
+                        self.put_back(store);
                     }
                 }
                 if !found {

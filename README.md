@@ -85,9 +85,10 @@ One tailer reading the 256-byte queue from the start.
 
 `move_to_index` plus a read, at 100,000 random indexes of the 256-byte queue (µs).
 
-| mean | p50 | p99 | max |
-|---:|---:|---:|---:|
-| 44.31 | 43.58 | 69.25 | 2235.50 |
+| Build | mean | p50 | p99 | max |
+|---|---:|---:|---:|---:|
+| before cq-perf-t01 | 44.31 | 43.58 | 69.25 | 2235.50 |
+| after cq-perf-t01 (tailer reuses open cycle files) | 2.96 | 2.88 | 6.42 | 32.50 |
 
 #### One-way latency
 
@@ -112,7 +113,7 @@ What the numbers say:
 - **Appending** runs at about 2 million excerpts/s for small payloads, and is bound by bytes for large ones (about 4.8 GB/s at 4 KiB, page cache, before any fsync). Every append takes the cross-process write lock (an `flock` pair), which sets the floor for small excerpts.
 - **Reading** sequentially is about 13 times faster than appending: a tailer only reads mapped memory.
 - **One-way latency** between threads is under 1 µs up to p99. The tail (p99.9 and max) is OS scheduling and page faults on a laptop that is not tuned for latency (no core isolation).
-- **Random seeks are slow (44 µs)**: `move_to_index` reopens and re-maps the cycle file on every call, then scans up to `index_spacing` (256) excerpts. Caching the open store in the tailer is the obvious fix (a follow-up task).
+- **Random seeks** took 44 µs because `move_to_index` reopened and re-mapped the cycle file on every call. Since cq-perf-t01 the tailer reuses the cycle files it has open, and a seek is an index lookup plus a scan of up to `index_spacing` (256) excerpts: about 3 µs, 15 times faster.
 - **More appender threads lower total throughput**: they contend on one lock, and each appender walks the excerpts the others wrote. Batching appends, or a lock-free claim, would be follow-up work.
 
 ## Development
