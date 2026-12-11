@@ -1,0 +1,17 @@
+{
+ "check": "queue",
+ "command": "cargo run --release -q --bin cq-bench -- --gate --metrics",
+ "tolerance": 0.3,
+ "updated": "2026-12-11T05:44:37+00:00",
+ "metrics": {
+  "append_16_per_sec": 1718426.307,
+  "append_256_per_sec": 1965653.481,
+  "append_4096_per_sec": 1114003.386,
+  "concurrent_1_per_sec": 2131758.197,
+  "concurrent_2_per_sec": 3610000.0,
+  "concurrent_4_per_sec": 3551240.12,
+  "latency_p50_us": 0.375,
+  "read_per_sec": 28281542.758,
+  "seek_mean_us": 1.883
+ }
+}
