@@ -73,7 +73,7 @@
   risk: medium
   scope: ["src/lib.rs", "src/error.rs", "src/store/**", "Cargo.toml", "tests/**"]
   invariants: ["Payload bytes are written before the header that publishes them (release ordering)"]
-  edge_cases: ["empty payload", "payload length 2^30 - 1 is accepted by the header encoding, 2^30 rejected", "reopen after growth", "a file truncated to its header"]
+  edge_cases: ["an empty non-metadata payload is rejected (S-2)", "payload length 2^30 - 1 is accepted by the header encoding, 2^30 rejected", "reopen after growth", "a file truncated to its header"]
 
 - id: cq-core-t03
   goal: "The queue: builder, metadata, appender with document contexts, forward tailer, rolling between cycles (spec §2, A-1..A-3, T-1, T-2, T-5)"
