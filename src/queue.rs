@@ -79,7 +79,8 @@ impl QueueBuilder {
                 time: self.time,
                 block_size: self.block_size.max(MIN_BLOCK_SIZE),
                 read_only: self.read_only,
-                write_lock: Mutex::new(None),
+                write_lock: Mutex::new(Writer::default()),
+                waiting: std::sync::atomic::AtomicUsize::new(0),
             }),
         })
     }
@@ -92,8 +93,23 @@ pub(crate) struct Inner {
     pub(crate) time: Arc<dyn TimeProvider>,
     pub(crate) block_size: u64,
     pub(crate) read_only: bool,
-    /// Serialises this process's appenders; holds the open `queue.lock` file once used.
-    pub(crate) write_lock: Mutex<Option<fs::File>>,
+    /// The writer every appender of this queue shares, behind this process's write mutex.
+    pub(crate) write_lock: Mutex<Writer>,
+    /// Threads of this process waiting for `write_lock`.
+    pub(crate) waiting: std::sync::atomic::AtomicUsize,
+}
+
+/// State shared by every appender of one queue: the open `queue.lock` file and the cycle file
+/// being written with where its data ends.
+#[derive(Default)]
+pub(crate) struct Writer {
+    lock_file: Option<fs::File>,
+    /// This process holds the `flock`: handed from one appender thread to the next while
+    /// threads wait for the mutex, so a busy process pays two syscalls per batch, not per write.
+    flock_held: bool,
+    /// Consecutive hand-offs without releasing the `flock`; bounded so other processes get a turn.
+    handoffs: u32,
+    pub(crate) cursor: Option<crate::appender::Cursor>,
 }
 
 /// The file every appender of every process locks while writing (A-4).
@@ -101,12 +117,30 @@ pub const LOCK_FILE: &str = "queue.lock";
 
 /// Held while an appender writes: this process's mutex plus an exclusive lock on `queue.lock`.
 pub(crate) struct WriteGuard<'a> {
-    guard: std::sync::MutexGuard<'a, Option<fs::File>>,
+    guard: std::sync::MutexGuard<'a, Writer>,
+    waiting: &'a std::sync::atomic::AtomicUsize,
+}
+
+/// How many times in a row a busy process may hand the `flock` between its threads.
+const MAX_HANDOFFS: u32 = 64;
+
+impl WriteGuard<'_> {
+    pub(crate) fn writer(&mut self) -> &mut Writer {
+        &mut self.guard
+    }
 }
 
 impl Drop for WriteGuard<'_> {
     fn drop(&mut self) {
-        if let Some(f) = self.guard.as_ref() {
+        let w = &mut *self.guard;
+        let others = self.waiting.load(std::sync::atomic::Ordering::Acquire) > 0;
+        if others && w.handoffs < MAX_HANDOFFS {
+            w.handoffs += 1; // keep the flock for the thread that gets the mutex next
+            return;
+        }
+        w.handoffs = 0;
+        w.flock_held = false;
+        if let Some(f) = w.lock_file.as_ref() {
             let _ = f.unlock();
         }
     }
@@ -117,18 +151,28 @@ impl Inner {
     /// thread that panicked while holding it left nothing half-done that recovery (A-5) cannot
     /// handle, so a poisoned mutex is taken over.
     pub(crate) fn lock_for_write(&self) -> Result<WriteGuard<'_>> {
-        let mut guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_none() {
+        use std::sync::atomic::Ordering;
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let guard = self.write_lock.lock();
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        let mut guard = guard.unwrap_or_else(|p| p.into_inner());
+        if guard.lock_file.is_none() {
             let f = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .open(self.dir.join(LOCK_FILE))?;
-            *guard = Some(f);
+            guard.lock_file = Some(f);
         }
-        guard.as_ref().expect("opened above").lock()?;
-        Ok(WriteGuard { guard })
+        if !guard.flock_held {
+            guard.lock_file.as_ref().expect("opened above").lock()?;
+            guard.flock_held = true;
+        }
+        Ok(WriteGuard {
+            guard,
+            waiting: &self.waiting,
+        })
     }
 
     pub(crate) fn cycle_path(&self, cycle: u32) -> PathBuf {

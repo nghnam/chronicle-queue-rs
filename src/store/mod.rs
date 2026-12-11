@@ -10,7 +10,9 @@
 //! | 8 | 4 | format version (1) |
 //! | 12 | 4 | cycle |
 //! | 16 | 8 | primary index position (0 = none yet; see the index, spec §5) |
-//! | 24 | 40 | reserved |
+//! | 24 | 8 | write hint: position after the last excerpt (0 = none) |
+//! | 32 | 8 | write hint: excerpts before that position |
+//! | 40 | 24 | reserved |
 //! | 64 | … | excerpts |
 //!
 //! This is a low-level building block: it does not lock. Callers serialise writers.
@@ -46,6 +48,8 @@ const MAGIC: &[u8; 8] = b"CQRSTORE";
 const VERSION: u32 = 1;
 const CYCLE_AT: usize = 12;
 const INDEX_AT: usize = 16;
+const HINT_POS_AT: u64 = 24;
+const HINT_SEQ_AT: u64 = 32;
 
 /// Header-word encoding (S-2).
 pub struct Header;
@@ -128,25 +132,42 @@ pub struct StoreFile {
 
 impl StoreFile {
     /// Creates a new store file for `cycle`, `block_size` bytes long (at least [`MIN_BLOCK_SIZE`]).
-    /// Fails if the file exists.
+    /// Fails with `AlreadyExists` if the file exists. The file is built under a temporary name and
+    /// linked into place whole, so no reader ever sees it half-created.
     pub fn create(path: impl AsRef<Path>, cycle: u32, block_size: u64) -> Result<StoreFile> {
         let path = path.as_ref();
-        let block_size = block_size.max(MIN_BLOCK_SIZE);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        file.set_len(block_size)?;
-        let mut store = StoreFile::map(path, file, block_size, true)?;
-        if let Map::Write(m) = &mut store.map {
-            m[..8].copy_from_slice(MAGIC);
-            m[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        if path.exists() {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} exists", path.display()),
+            )));
         }
-        // The cycle is published last, so a reader that sees it also sees the magic and version.
-        store
-            .atomic_u32(CYCLE_AT as u64)
-            .store(cycle, Ordering::Release);
+        let block_size = block_size.max(MIN_BLOCK_SIZE);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("store");
+        let tmp = path.with_file_name(format!(
+            ".{name}.{}.{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let built = (|| -> Result<()> {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            file.set_len(block_size)?;
+            let mut map = map_file(&file, block_size, true)?;
+            if let Map::Write(m) = &mut map {
+                m[..8].copy_from_slice(MAGIC);
+                m[8..12].copy_from_slice(&VERSION.to_le_bytes());
+                m[CYCLE_AT..CYCLE_AT + 4].copy_from_slice(&cycle.to_le_bytes());
+            }
+            Ok(())
+        })();
+        let linked = built.and_then(|()| std::fs::hard_link(&tmp, path).map_err(Error::Io));
+        let _ = std::fs::remove_file(&tmp);
+        linked?;
+        let mut store = StoreFile::open(path, block_size, true)?;
         store.cycle = cycle;
         Ok(store)
     }
@@ -453,6 +474,24 @@ impl StoreFile {
             Ok(_) => Ok(pos),
             Err(existing) => Ok(existing),
         }
+    }
+
+    /// The write hint: (position after the last excerpt, excerpts before it), as the last writer
+    /// left it. (0, 0) when no writer has set it. Only trustworthy under the write lock, and even
+    /// then possibly stale (behind): callers validate it.
+    pub fn write_hint(&self) -> (u64, u64) {
+        (
+            self.atomic_u64(HINT_POS_AT).load(Ordering::Acquire),
+            self.atomic_u64(HINT_SEQ_AT).load(Ordering::Acquire),
+        )
+    }
+
+    /// Records the write hint. Writers call this while holding the write lock.
+    pub fn set_write_hint(&mut self, pos: u64, seq: u64) -> Result<()> {
+        self.check_writable(DATA_START)?;
+        self.atomic_u64(HINT_SEQ_AT).store(seq, Ordering::Release);
+        self.atomic_u64(HINT_POS_AT).store(pos, Ordering::Release);
+        Ok(())
     }
 
     /// A u64 slot inside a metadata excerpt's payload (index arrays live there).

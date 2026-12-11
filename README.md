@@ -102,11 +102,11 @@ An appender thread writes 64-byte excerpts at 100,000/s; a tailer thread polls a
 
 2,000,000 64-byte excerpts in total, split across appender threads (each has its own appender; they serialise on the queue's write lock).
 
-| Threads | Excerpts/s |
-|---|---:|
-| 1 thread | 2,100,615 |
-| 2 threads | 1,429,050 |
-| 4 threads | 531,130 |
+| Threads | Before cq-perf-t02 | After cq-perf-t02 |
+|---|---:|---:|
+| 1 thread | 2,100,615 | 2,110,244 |
+| 2 threads | 1,429,050 | 9,147,793 |
+| 4 threads | 531,130 | 3,574,072 |
 
 What the numbers say:
 
@@ -114,7 +114,12 @@ What the numbers say:
 - **Reading** sequentially is about 13 times faster than appending: a tailer only reads mapped memory.
 - **One-way latency** between threads is under 1 µs up to p99. The tail (p99.9 and max) is OS scheduling and page faults on a laptop that is not tuned for latency (no core isolation).
 - **Random seeks** took 44 µs because `move_to_index` reopened and re-mapped the cycle file on every call. Since cq-perf-t01 the tailer reuses the cycle files it has open, and a seek is an index lookup plus a scan of up to `index_spacing` (256) excerpts: about 3 µs, 15 times faster.
-- **More appender threads lower total throughput**: they contend on one lock, and each appender walks the excerpts the others wrote. Batching appends, or a lock-free claim, would be follow-up work.
+- **Several appender threads** used to lower total throughput: 0.53 M/s with 4 threads. Each thread paid two `flock` syscalls per excerpt and queued on the mutex. cq-perf-t02 changed two things:
+  - Appenders of one queue share one writer.
+  - A thread that finishes writing while others in the process wait hands the `flock` straight to the next thread, up to 64 times before releasing it so other processes get a turn.
+
+  With 2 threads the result is 9.1 M/s; with 4 threads, 3.6 M/s, now limited by the mutex. A single appender still pays the `flock` pair on every excerpt (about 2.1 M/s), which is the price of being safe across processes.
+- **Run-to-run noise**: the tables come from runs before and after each change on the same machine. The latency tail in particular varies between runs.
 
 ## Development
 
