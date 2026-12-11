@@ -59,6 +59,7 @@ One full run of `cq-bench` on 2026-12-11 (rustc 1.94.1, macOS 26.7.3, 48 GB RAM,
 ```sh
 cargo run --release --bin cq-bench            # full run, about 25 s, writes ~2 GB to a temp dir it then deletes
 cargo run --release --bin cq-bench -- --quick # seconds; sizes too small to quote
+cargo run --release --bin cq-bench -- --gate --metrics # `name value` lines for the bench gate
 ```
 
 Machine: Apple M4 Pro, 14 logical cores, macos aarch64. Mode: full, release build. Roll cycle FAST_DAILY, block size 64 MiB.

@@ -1,4 +1,5 @@
-//! `cq-bench [--quick] [--dir DIR]`: throughput and latency of chronicle_queue, as a markdown report.
+//! `cq-bench [--quick | --gate] [--metrics] [--dir DIR]`: throughput and latency of chronicle_queue, as a
+//! markdown report, or with `--metrics` as `name value` lines for a bench ratchet (sf-muse's `bench` gate).
 //!
 //! Every measurement uses its own queue under DIR (default: a fresh temporary directory), which is
 //! removed at the end. Run it with `cargo run --release --bin cq-bench`; `--quick` runs small sizes
@@ -29,6 +30,15 @@ const FULL: Sizes = Sizes {
     concurrent: 2_000_000,
 };
 
+/// Big enough to be stable for a gate, small enough to take seconds.
+const GATE: Sizes = Sizes {
+    append: [(16, 300_000), (256, 300_000), (4096, 50_000)],
+    seeks: 20_000,
+    latency: 100_000,
+    rate_per_sec: 100_000,
+    concurrent: 400_000,
+};
+
 const QUICK: Sizes = Sizes {
     append: [(16, 20_000), (256, 20_000), (4096, 5_000)],
     seeks: 2_000,
@@ -36,6 +46,9 @@ const QUICK: Sizes = Sizes {
     rate_per_sec: 100_000,
     concurrent: 20_000,
 };
+
+/// The stable numbers, in report order, for `--metrics`. Tails (p99, max) stay out: they flap.
+type Metrics = Vec<(String, f64)>;
 
 fn open(dir: &Path) -> Result<ChronicleQueue> {
     ChronicleQueue::builder(dir)
@@ -80,7 +93,7 @@ fn append(dir: &Path, size: usize, n: u64) -> Result<Duration> {
     Ok(started.elapsed())
 }
 
-fn bench_append(root: &Path, sizes: &Sizes, out: &mut String) -> Result<PathBuf> {
+fn bench_append(root: &Path, sizes: &Sizes, out: &mut String, m: &mut Metrics) -> Result<PathBuf> {
     out.push_str("## Append throughput\n\nOne appender, one thread.\n\n");
     out.push_str("| Payload | Excerpts | Excerpts/s | MB/s |\n|---|---:|---:|---:|\n");
     let mut kept = PathBuf::new();
@@ -88,6 +101,7 @@ fn bench_append(root: &Path, sizes: &Sizes, out: &mut String) -> Result<PathBuf>
         let dir = root.join(format!("append-{size}"));
         let t = append(&dir, size, n)?;
         let secs = t.as_secs_f64();
+        m.push((format!("append_{size}_per_sec"), n as f64 / secs));
         out.push_str(&format!(
             "| {size} B | {} | {} | {:.1} |\n",
             group(n as f64),
@@ -102,7 +116,7 @@ fn bench_append(root: &Path, sizes: &Sizes, out: &mut String) -> Result<PathBuf>
     Ok(kept)
 }
 
-fn bench_read(dir: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
+fn bench_read(dir: &Path, sizes: &Sizes, out: &mut String, m: &mut Metrics) -> Result<()> {
     let q = open(dir)?;
     let mut tailer = q.create_tailer()?;
     let started = Instant::now();
@@ -113,6 +127,7 @@ fn bench_read(dir: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
         n += 1;
     }
     let secs = started.elapsed().as_secs_f64();
+    m.push(("read_per_sec".into(), n as f64 / secs));
     out.push_str("## Read throughput\n\nOne tailer reading the 256-byte queue from the start.\n\n");
     out.push_str("| Excerpts | Excerpts/s | MB/s |\n|---:|---:|---:|\n");
     out.push_str(&format!(
@@ -139,6 +154,7 @@ fn bench_read(dir: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
     }
     samples.sort_unstable();
     let mean = samples.iter().sum::<u64>() / samples.len().max(1) as u64;
+    m.push(("seek_mean_us".into(), mean as f64 / 1000.0));
     out.push_str(&format!(
         "## Random seek\n\n`move_to_index` plus a read, at {} random indexes of the 256-byte queue (µs).\n\n",
         group(sizes.seeks as f64)
@@ -154,7 +170,7 @@ fn bench_read(dir: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn bench_latency(root: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
+fn bench_latency(root: &Path, sizes: &Sizes, out: &mut String, m: &mut Metrics) -> Result<()> {
     let dir = root.join("latency");
     let q = open(&dir)?;
     let base = Instant::now();
@@ -197,6 +213,10 @@ fn bench_latency(root: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
     let samples = reader.join().expect("reader thread")?;
     let mut warm: Vec<u64> = samples[samples.len() / 10..].to_vec(); // drop the first 10% as warm-up
     warm.sort_unstable();
+    m.push((
+        "latency_p50_us".into(),
+        percentile(&warm, 0.5).max(1) as f64 / 1000.0,
+    ));
     out.push_str(&format!(
         "## One-way latency\n\nAn appender thread writes 64-byte excerpts at {}/s; a tailer thread polls and \
          measures from just before the write to just after the read (µs; first 10% discarded as warm-up).\n\n",
@@ -214,7 +234,7 @@ fn bench_latency(root: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn bench_concurrent(root: &Path, sizes: &Sizes, out: &mut String) -> Result<()> {
+fn bench_concurrent(root: &Path, sizes: &Sizes, out: &mut String, m: &mut Metrics) -> Result<()> {
     out.push_str(&format!(
         "## Concurrent appenders\n\n{} 64-byte excerpts in total, split across appender threads (each has its own \
          appender; they serialise on the queue's write lock).\n\n",
@@ -242,6 +262,7 @@ fn bench_concurrent(root: &Path, sizes: &Sizes, out: &mut String) -> Result<()> 
             h.join().expect("appender thread")?;
         }
         let rate = (per * threads) as f64 / started.elapsed().as_secs_f64();
+        m.push((format!("concurrent_{threads}_per_sec"), rate));
         let label = if threads == 1 {
             "1 thread".to_string()
         } else {
@@ -279,12 +300,17 @@ fn machine() -> String {
     )
 }
 
-fn run(quick: bool, root: &Path) -> Result<String> {
-    let sizes = if quick { &QUICK } else { &FULL };
+fn run(mode: &str, root: &Path, metrics_only: bool) -> Result<String> {
+    let sizes = match mode {
+        "quick" => &QUICK,
+        "gate" => &GATE,
+        _ => &FULL,
+    };
+    let mut m = Metrics::new();
     let mut out = format!(
         "# cq-bench\n\nMachine: {}. Mode: {}{}. Roll cycle FAST_DAILY, block size 64 MiB, files in {}.\n\n",
         machine(),
-        if quick { "quick" } else { "full" },
+        mode,
         if cfg!(debug_assertions) {
             " (debug build: not representative)"
         } else {
@@ -292,20 +318,27 @@ fn run(quick: bool, root: &Path) -> Result<String> {
         },
         root.display()
     );
-    let read_dir = bench_append(root, sizes, &mut out)?;
-    bench_read(&read_dir, sizes, &mut out)?;
-    bench_latency(root, sizes, &mut out)?;
-    bench_concurrent(root, sizes, &mut out)?;
+    let read_dir = bench_append(root, sizes, &mut out, &mut m)?;
+    bench_read(&read_dir, sizes, &mut out, &mut m)?;
+    bench_latency(root, sizes, &mut out, &mut m)?;
+    bench_concurrent(root, sizes, &mut out, &mut m)?;
+    if metrics_only {
+        return Ok(m.iter().map(|(k, v)| format!("{k} {v:.3}\n")).collect());
+    }
     Ok(out)
 }
 
 fn main() -> ExitCode {
-    let mut quick = false;
+    let mut mode = "full";
+    let mut metrics_only = false;
     let mut dir: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--quick" => quick = true,
+            "--quick" | "--gate" if mode != "full" => return usage(),
+            "--quick" => mode = "quick",
+            "--gate" => mode = "gate",
+            "--metrics" => metrics_only = true,
             "--dir" => match args.next() {
                 Some(d) => dir = Some(PathBuf::from(d)),
                 None => return usage(),
@@ -322,7 +355,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let result = run(quick, &root);
+    let result = run(mode, &root, metrics_only);
     let _ = std::fs::remove_dir_all(&root);
     match result {
         Ok(report) => {
@@ -337,6 +370,6 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: cq-bench [--quick] [--dir DIR]");
+    eprintln!("usage: cq-bench [--quick | --gate] [--metrics] [--dir DIR]");
     ExitCode::from(2)
 }
