@@ -1,0 +1,33 @@
+# Failure registry: how this repository's agents fail. `factory retrospect` adds patterns and
+# counts them; a human sets status (observed|proposed|enforced|wontfix), root_cause, prevention
+# and gate. Agents read the top patterns in their prompts; they can never write this file.
+last_run_id: 0
+failures:
+- id: F-001
+  key: manual:tester:unformatted-tests
+  source: gate
+  category: acceptance_untouched
+  summary: The tester committed tests rustfmt had not formatted, so `cargo fmt` in the build step rewrote locked test lines
+  occurrences: 1
+  tasks: [cq-core-t01]
+  samples: ["cargo fmt changed tests/roll_cycle.rs: 35 insertions, 6 deletions after the test commit"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: missing_context
+  prevention: Run `cargo fmt` on the new test files before the test commit; never format locked tests in the build step
+  gate: ''
+- id: F-002
+  key: manual:spec:ambiguous-encoding
+  source: review
+  category: contract
+  summary: A spec rule (S-2) made a published empty excerpt indistinguishable from an unwritten slot; found only when the store was built
+  occurrences: 1
+  tasks: [cq-core-t02]
+  samples: ["empty payload header == 0 == 'nothing written yet'"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: unclear_spec
+  prevention: For every encoding in the spec, check that each value has exactly one meaning, edge values included (0, empty, maximum)
+  gate: ''
