@@ -88,6 +88,9 @@ the queue's own records (index blocks, end of file) and are never returned to a 
 **S-2 Header word.** Each excerpt is preceded by a 32-bit little-endian header: bit 31
 `NOT_COMPLETE` (being written), bit 30 `META_DATA`, bits 0–29 the payload length. A zero header
 means nothing has been written there yet. Excerpts start on 4-byte boundaries (payload padded).
+A published, non-metadata excerpt is therefore never empty: its header would be zero. Empty
+payloads are not stored (A-1, A-2), as Java treats a zero-length complete header as not ready.
+(Amended 2026-12-11: cq-core-t02 found the ambiguity.)
 
 **S-3 Atomic visibility.** A writer first claims a header as `NOT_COMPLETE`, writes the payload, then
 publishes the final header with release ordering. A reader that sees `NOT_COMPLETE` or zero treats
@@ -102,11 +105,13 @@ written (the file grows enough). An excerpt payload is at most `2^30 - 1` bytes.
 ## 4. Appender
 
 **A-1 Append.** `write_bytes(&[u8])` and `write_text(&str)` append one excerpt to the current cycle,
-returning (and remembering as `last_index_appended()`) its index.
+returning (and remembering as `last_index_appended()`) its index. An empty payload fails with
+`InvalidArgument` and appends nothing.
 
 **A-2 Document context.** `writing_document()` returns a guard that accepts writes; the excerpt is
 published on `commit()`. Dropping the guard without committing (or calling `rollback()`) leaves no
-excerpt visible and no gap in sequence numbers.
+excerpt visible and no gap in sequence numbers. Committing a guard nothing was written to publishes
+nothing and returns no index.
 
 **A-3 Roll.** If the current cycle (RC-1) is later than the cycle of the last write, the appender
 writes the end-of-file marker into the old file and starts the new cycle at sequence 0.
