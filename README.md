@@ -48,8 +48,72 @@ billing.read_text()?;
 - **Index**: a tiered index per cycle makes `move_to_index` O(1) plus a short scan. Also `to_start`, `to_end` and `move_to_cycle`.
 - **Tailers**: forward, backward or in place; `TailerState`; named tailers with a persisted position.
 - **Inspecting**: `queue.dump()` and `cq-dump <dir> [--metadata]`.
+- **Benchmarking**: `cq-bench` (see [Performance](#performance)).
 
 Not included: Java file compatibility, Chronicle Wire serialisation and method writers, replication, pretouchers, async mode.
+
+## Performance
+
+One full run of `cq-bench` on 2026-12-11 (rustc 1.94.1, macOS 26.7.3, 48 GB RAM, internal SSD). Your numbers will differ: reproduce them with
+
+```sh
+cargo run --release --bin cq-bench            # full run, about 25 s, writes ~2 GB to a temp dir it then deletes
+cargo run --release --bin cq-bench -- --quick # seconds; sizes too small to quote
+```
+
+Machine: Apple M4 Pro, 14 logical cores, macos aarch64. Mode: full, release build. Roll cycle FAST_DAILY, block size 64 MiB.
+
+#### Append throughput
+
+One appender, one thread.
+
+| Payload | Excerpts | Excerpts/s | MB/s |
+|---|---:|---:|---:|
+| 16 B | 2,000,000 | 2,170,300 | 34.7 |
+| 256 B | 2,000,000 | 2,142,169 | 548.4 |
+| 4096 B | 250,000 | 1,175,834 | 4816.2 |
+
+#### Read throughput
+
+One tailer reading the 256-byte queue from the start.
+
+| Excerpts | Excerpts/s | MB/s |
+|---:|---:|---:|
+| 2,000,000 | 27,723,966 | 7097.3 |
+
+#### Random seek
+
+`move_to_index` plus a read, at 100,000 random indexes of the 256-byte queue (µs).
+
+| mean | p50 | p99 | max |
+|---:|---:|---:|---:|
+| 44.31 | 43.58 | 69.25 | 2235.50 |
+
+#### One-way latency
+
+An appender thread writes 64-byte excerpts at 100,000/s; a tailer thread polls and measures from just before the write to just after the read (µs; first 10% discarded as warm-up).
+
+| p50 | p90 | p99 | p99.9 | max |
+|---:|---:|---:|---:|---:|
+| 0.38 | 0.42 | 0.92 | 11.00 | 1081.25 |
+
+#### Concurrent appenders
+
+2,000,000 64-byte excerpts in total, split across appender threads (each has its own appender; they serialise on the queue's write lock).
+
+| Threads | Excerpts/s |
+|---|---:|
+| 1 thread | 2,100,615 |
+| 2 threads | 1,429,050 |
+| 4 threads | 531,130 |
+
+What the numbers say:
+
+- **Appending** runs at about 2 million excerpts/s for small payloads, and is bound by bytes for large ones (about 4.8 GB/s at 4 KiB, page cache, before any fsync). Every append takes the cross-process write lock (an `flock` pair), which sets the floor for small excerpts.
+- **Reading** sequentially is about 13 times faster than appending: a tailer only reads mapped memory.
+- **One-way latency** between threads is under 1 µs up to p99. The tail (p99.9 and max) is OS scheduling and page faults on a laptop that is not tuned for latency (no core isolation).
+- **Random seeks are slow (44 µs)**: `move_to_index` reopens and re-maps the cycle file on every call, then scans up to `index_spacing` (256) excerpts. Caching the open store in the tailer is the obvious fix (a follow-up task).
+- **More appender threads lower total throughput**: they contend on one lock, and each appender walks the excerpts the others wrote. Batching appends, or a lock-free claim, would be follow-up work.
 
 ## Development
 
