@@ -1,0 +1,47 @@
+# Failure registry: how this repository's agents fail. `factory retrospect` adds patterns and
+# counts them; a human sets status (observed|proposed|enforced|wontfix), root_cause, prevention
+# and gate. Agents read the top patterns in their prompts; they can never write this file.
+last_run_id: 0
+failures:
+- id: F-001
+  key: manual:tester:unformatted-tests
+  source: gate
+  category: acceptance_untouched
+  summary: The tester committed tests that rustfmt or clippy would change, so the build step could not keep the locked lines clean
+  occurrences: 2
+  tasks: [cq-core-t01, cq-core-t02]
+  samples: ["cargo fmt changed tests/roll_cycle.rs: 35 insertions, 6 deletions after the test commit", "tests/store.rs:132 manual_is_multiple_of on a locked line; the builder had to add an allow attribute"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: missing_context
+  prevention: Before the test commit run `cargo fmt` and `cargo clippy --all-targets` on the new test files (stub the API if needed so they compile)
+  gate: ''
+- id: F-002
+  key: manual:spec:ambiguous-encoding
+  source: review
+  category: contract
+  summary: A spec rule (S-2) made a published empty excerpt indistinguishable from an unwritten slot; found only when the store was built
+  occurrences: 1
+  tasks: [cq-core-t02]
+  samples: ["empty payload header == 0 == 'nothing written yet'"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: unclear_spec
+  prevention: For every encoding in the spec, check that each value has exactly one meaning, edge values included (0, empty, maximum)
+  gate: ''
+- id: F-003
+  key: manual:tests:epoch-file-names
+  source: review
+  category: edge-case
+  summary: t01's tests named files only for epoch 0, so parsing names under an epoch the pattern cannot show stayed broken until t03's reopen test
+  occurrences: 1
+  tasks: [cq-core-t01, cq-core-t03]
+  samples: ["TEST_HOURLY with epoch 1000: 19700101-00T.cqr parsed to no cycle"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: missing_test
+  prevention: Test every parameter a contract names (here the epoch) at a non-default value, not only the default
+  gate: ''
