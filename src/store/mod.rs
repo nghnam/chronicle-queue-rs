@@ -137,8 +137,11 @@ impl StoreFile {
         if let Map::Write(m) = &mut store.map {
             m[..8].copy_from_slice(MAGIC);
             m[8..12].copy_from_slice(&VERSION.to_le_bytes());
-            m[CYCLE_AT..CYCLE_AT + 4].copy_from_slice(&cycle.to_le_bytes());
         }
+        // The cycle is published last, so a reader that sees it also sees the magic and version.
+        store
+            .atomic_u32(CYCLE_AT as u64)
+            .store(cycle, Ordering::Release);
         store.cycle = cycle;
         Ok(store)
     }
@@ -192,8 +195,13 @@ impl StoreFile {
         &self.path
     }
 
+    /// The file's cycle. Read from the header each time: a handle may open the file while its
+    /// creator is still writing the header.
     pub fn cycle(&self) -> u32 {
-        self.cycle
+        if self.cycle != 0 {
+            return self.cycle;
+        }
+        self.atomic_u32(CYCLE_AT as u64).load(Ordering::Acquire)
     }
 
     pub fn is_writable(&self) -> bool {
