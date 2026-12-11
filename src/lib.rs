@@ -1,6 +1,7 @@
-//! chronicle_queue: Chronicle Queue's semantics in Rust. See `docs/spec/queue.md`.
+#![doc = include_str!("../README.md")]
 
 mod appender;
+mod dump;
 mod error;
 mod metadata;
 mod queue;
