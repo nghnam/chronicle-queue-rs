@@ -1,11 +1,18 @@
 //! chronicle_queue: Chronicle Queue's semantics in Rust. See `docs/spec/queue.md`.
 
+mod appender;
 mod error;
+mod metadata;
+mod queue;
 mod roll_cycle;
+mod tailer;
 mod time;
 
-pub use error::{Error, Result};
-pub use roll_cycle::{FILE_SUFFIX, MAX_INDEX_COUNT, RollCycle, SUNDAY_00_00};
-pub use time::{SetTimeProvider, SystemTimeProvider, TimeProvider};
-
 pub mod store;
+
+pub use appender::{Appender, WritingDocument};
+pub use error::{Error, Result};
+pub use queue::{ChronicleQueue, DEFAULT_BLOCK_SIZE, QueueBuilder};
+pub use roll_cycle::{FILE_SUFFIX, MAX_INDEX_COUNT, RollCycle, SUNDAY_00_00};
+pub use tailer::{ReadingDocument, Tailer};
+pub use time::{SetTimeProvider, SystemTimeProvider, TimeProvider};

@@ -246,11 +246,13 @@ impl RollCycle {
     pub fn parse_file_name(&self, name: &str, epoch: i64) -> Option<u32> {
         let stem = name.strip_suffix(FILE_SUFFIX)?;
         let millis = parse_time(self.format, stem)?;
+        // A name drops what its pattern cannot show (an epoch of 1 s under an hourly pattern), so
+        // it reads up to one pattern unit early: round up, then check the name formats back.
         let since = millis - epoch;
-        if since < 0 || since % self.length_millis as i64 != 0 {
-            return None;
-        }
-        u32::try_from(since / self.length_millis as i64).ok()
+        let len = self.length_millis as i64;
+        let cycle =
+            u32::try_from(since.div_euclid(len) + i64::from(since.rem_euclid(len) != 0)).ok()?;
+        (self.file_name(cycle, epoch) == name).then_some(cycle)
     }
 }
 
@@ -421,6 +423,21 @@ mod tests {
             civil_from_days(days_from_civil(2100, 3, 1) - 1),
             (2100, 2, 28)
         );
+    }
+
+    #[test]
+    fn names_parse_back_with_an_epoch_the_pattern_cannot_show() {
+        let rc = RollCycle::TEST_HOURLY;
+        for epoch in [0, 1000, 59 * 60 * 1000 + 999] {
+            for cycle in [0, 1, 72, 99_999] {
+                let name = rc.file_name(cycle, epoch);
+                assert_eq!(
+                    rc.parse_file_name(&name, epoch),
+                    Some(cycle),
+                    "{epoch} {name}"
+                );
+            }
+        }
     }
 
     #[test]
