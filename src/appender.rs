@@ -1,14 +1,18 @@
 //! The appender (spec §4).
+//!
+//! Appenders of one queue (and its clones) share one writer: the write lock, the open cycle file
+//! and where its data ends. An appender therefore never re-walks excerpts another appender of the
+//! same process wrote. Appenders in other processes are found through the store's write hint.
 
 use std::io;
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::queue::Inner;
-use crate::store::{DATA_START, Index, Record, StoreFile};
+use crate::queue::{Inner, Writer};
+use crate::store::{Index, Record, StoreFile};
 
-/// Where this appender's cycle file ends: the next write position and sequence number.
-struct Cursor {
+/// Where the shared writer's cycle file ends: the next write position and sequence number.
+pub(crate) struct Cursor {
     store: StoreFile,
     pos: u64,
     seq: u64,
@@ -17,8 +21,8 @@ struct Cursor {
 /// Appends excerpts to a queue (Java `ExcerptAppender`).
 pub struct Appender {
     queue: Arc<Inner>,
-    cursor: Option<Cursor>,
     last_index: Option<u64>,
+    last_cycle: Option<u32>,
     buffer: Vec<u8>,
 }
 
@@ -26,8 +30,8 @@ impl Appender {
     pub(crate) fn new(queue: Arc<Inner>) -> Appender {
         Appender {
             queue,
-            cursor: None,
             last_index: None,
+            last_cycle: None,
             buffer: Vec::new(),
         }
     }
@@ -37,9 +41,9 @@ impl Appender {
         self.last_index
     }
 
-    /// The cycle of the last write.
+    /// The cycle of this appender's last write.
     pub fn cycle(&self) -> Option<u32> {
-        self.cursor.as_ref().map(|c| c.store.cycle())
+        self.last_cycle
     }
 
     /// Appends `payload` as one excerpt and returns its index (A-1).
@@ -50,12 +54,13 @@ impl Appender {
             ));
         }
         let queue = self.queue.clone();
-        let _guard = queue.lock_for_write()?;
+        let mut guard = queue.lock_for_write()?;
+        let writer = guard.writer();
         let mut cycle = queue.current_cycle();
         loop {
-            self.roll_to(cycle)?;
-            let cursor = self.cursor.as_mut().expect("roll_to opened the cycle");
-            if !catch_up(cursor)? {
+            roll_to(&queue, writer, cycle)?;
+            let cursor = writer.cursor.as_mut().expect("roll_to opened the cycle");
+            if !catch_up(&queue, cursor)? {
                 break;
             }
             // Another appender closed this cycle (its clock is ahead): follow it to the latest.
@@ -68,13 +73,15 @@ impl Appender {
                 .unwrap_or(closed + 1);
         }
         let rc = queue.roll_cycle;
-        let cursor = self.cursor.as_mut().expect("roll_to opened the cycle");
+        let cursor = writer.cursor.as_mut().expect("roll_to opened the cycle");
         let (_, next) =
             Index::new(rc).append(&mut cursor.store, cursor.pos, cursor.seq, payload)?;
-        cursor.pos = next;
         let index = rc.to_index(cursor.store.cycle(), cursor.seq);
+        cursor.pos = next;
         cursor.seq += 1;
+        cursor.store.set_write_hint(cursor.pos, cursor.seq)?;
         self.last_index = Some(index);
+        self.last_cycle = Some(cursor.store.cycle());
         Ok(index)
     }
 
@@ -93,43 +100,69 @@ impl Appender {
             done: false,
         })
     }
-
-    /// Opens (or creates) the file of `cycle`, closing the previous cycle (A-3).
-    fn roll_to(&mut self, cycle: u32) -> Result<()> {
-        if let Some(c) = &self.cursor
-            && c.store.cycle() >= cycle
-        {
-            return Ok(());
-        }
-        let queue = &self.queue;
-        // Close the latest earlier cycle, whoever wrote it, so tailers move on (S-4).
-        if let Some(&prev) = queue.cycles()?.iter().rev().find(|&&c| c < cycle)
-            && let Some(mut old) = queue.open_store(prev, true)?
-        {
-            let (end, record) = old.scan_from(DATA_START)?;
-            if record == Record::Empty {
-                old.write_end_of_file(end)?;
-            }
-        }
-        let path = queue.cycle_path(cycle);
-        let store = match StoreFile::create(&path, cycle, queue.block_size) {
-            Ok(s) => s,
-            Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
-                StoreFile::open(&path, queue.block_size, true)?
-            }
-            Err(e) => return Err(e),
-        };
-        let mut store = store;
-        let (pos, seq, _) = Index::new(queue.roll_cycle).end(&mut store)?;
-        self.cursor = Some(Cursor { store, pos, seq });
-        Ok(())
-    }
 }
 
-/// Moves the cursor past excerpts other appenders wrote since it last looked. Returns true
-/// when the cycle is closed (an end-of-file marker). Must hold the write lock: an incomplete
-/// excerpt found then belongs to a writer that died, and is discarded (A-5).
-fn catch_up(cursor: &mut Cursor) -> Result<bool> {
+/// The shared writer's position in `store`: its write hint when the hint names a real boundary,
+/// else found through the index.
+fn locate(queue: &Inner, store: &mut StoreFile) -> Result<(u64, u64)> {
+    let index = Index::new(queue.roll_cycle);
+    let (pos, seq) = store.write_hint();
+    if index.is_boundary(store, pos, seq)? {
+        return Ok((pos, seq));
+    }
+    let (pos, seq, _) = index.end(store)?;
+    Ok((pos, seq))
+}
+
+/// Opens (or creates) the file of `cycle` for the shared writer, closing the previous cycle (A-3).
+fn roll_to(queue: &Inner, writer: &mut Writer, cycle: u32) -> Result<()> {
+    if let Some(c) = &writer.cursor
+        && c.store.cycle() >= cycle
+    {
+        return Ok(());
+    }
+    // Close the latest earlier cycle, whoever wrote it, so tailers move on (S-4).
+    if let Some(&prev) = queue.cycles()?.iter().rev().find(|&&c| c < cycle)
+        && let Some(mut old) = queue.open_store(prev, true)?
+    {
+        let (mut end, seq) = locate(queue, &mut old)?;
+        let mut cursor = Cursor {
+            store: old,
+            pos: end,
+            seq,
+        };
+        if !catch_up(queue, &mut cursor)? {
+            end = cursor.pos;
+            cursor.store.write_end_of_file(end)?;
+            cursor.store.set_write_hint(end, cursor.seq)?;
+        }
+    }
+    let path = queue.cycle_path(cycle);
+    let mut store = match StoreFile::create(&path, cycle, queue.block_size) {
+        Ok(s) => s,
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
+            StoreFile::open(&path, queue.block_size, true)?
+        }
+        Err(e) => return Err(e),
+    };
+    let (pos, seq) = locate(queue, &mut store)?;
+    writer.cursor = Some(Cursor { store, pos, seq });
+    Ok(())
+}
+
+/// Moves the cursor past excerpts other processes wrote since it last looked, jumping to the
+/// store's write hint when it is ahead and valid. Returns true when the cycle is closed (an
+/// end-of-file marker). Must hold the write lock: an incomplete excerpt found then belongs to a
+/// writer that died, and is discarded (A-5).
+fn catch_up(queue: &Inner, cursor: &mut Cursor) -> Result<bool> {
+    let (hint_pos, hint_seq) = cursor.store.write_hint();
+    if hint_pos > cursor.pos
+        && hint_seq >= cursor.seq
+        && Index::new(queue.roll_cycle).is_boundary(&mut cursor.store, hint_pos, hint_seq)?
+    {
+        cursor.pos = hint_pos;
+        cursor.seq = hint_seq;
+    }
     loop {
         match cursor.store.read_at(cursor.pos)? {
             Record::Excerpt { metadata, next, .. } => {
@@ -142,6 +175,7 @@ fn catch_up(cursor: &mut Cursor) -> Result<bool> {
             Record::EndOfFile => return Ok(true),
             Record::NotComplete { .. } => {
                 cursor.pos = cursor.store.discard_incomplete(cursor.pos)?;
+                cursor.store.set_write_hint(cursor.pos, cursor.seq)?;
             }
         }
     }

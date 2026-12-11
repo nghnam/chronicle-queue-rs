@@ -153,6 +153,43 @@ impl Index {
         }
     }
 
+    /// Whether `(pos, seq)` names a real boundary: `seq` excerpts lie before `pos`, and `pos` is the
+    /// start of a record (metadata, an excerpt, the end of file or nothing yet), not the middle of one.
+    pub fn is_boundary(&self, store: &mut StoreFile, pos: u64, seq: u64) -> Result<bool> {
+        if pos < DATA_START || !pos.is_multiple_of(4) {
+            return Ok(false);
+        }
+        let start = if seq == 0 {
+            DATA_START
+        } else {
+            let Some(prev) = self.find(store, seq - 1)? else {
+                return Ok(false);
+            };
+            match store.read_at(prev)? {
+                Record::Excerpt { next, .. } => next,
+                _ => return Ok(false),
+            }
+        };
+        // Between the previous excerpt and the next one there may only be metadata (index arrays).
+        let mut at = start;
+        loop {
+            if at == pos {
+                return Ok(true);
+            }
+            if at > pos {
+                return Ok(false);
+            }
+            match store.read_at(at)? {
+                Record::Excerpt {
+                    metadata: true,
+                    next,
+                    ..
+                } => at = next,
+                _ => return Ok(false),
+            }
+        }
+    }
+
     /// Where the cycle's data ends: (position of the first unwritten header, excerpts before it).
     pub fn end(&self, store: &mut StoreFile) -> Result<(u64, u64, Record)> {
         let (mut pos, mut seq) = self.nearest(store, self.max.saturating_sub(1))?;

@@ -101,3 +101,41 @@ fn appenders_of_one_queue_share_one_writer() {
     assert_eq!(b.last_index_appended(), Some(first + 1));
     assert_eq!((a.cycle(), b.cycle()), (Some(1), Some(1)));
 }
+
+#[test]
+fn a_cycle_file_is_never_visible_half_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let (dir, stop) = (dir.path().to_path_buf(), stop.clone());
+        std::thread::spawn(move || {
+            let mut opened = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let name = entry.file_name().into_string().unwrap();
+                    if name.ends_with(".cqr") && !name.starts_with('.') {
+                        match StoreFile::open(entry.path(), BLOCK, false) {
+                            Ok(_) => opened += 1,
+                            Err(chronicle_queue::Error::Io(_)) => {} // removed in between
+                            Err(e) => panic!("{name}: {e}"),
+                        }
+                    }
+                }
+            }
+            opened
+        })
+    };
+    for cycle in 0..300 {
+        let path = dir.path().join(RollCycle::TEST4_DAILY.file_name(cycle, 0));
+        drop(StoreFile::create(&path, cycle, BLOCK).unwrap());
+        assert!(StoreFile::create(&path, cycle, BLOCK).is_err(), "exists");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(watcher.join().unwrap() > 0);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "no temporary files left behind");
+}
