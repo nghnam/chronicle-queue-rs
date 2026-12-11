@@ -45,3 +45,17 @@ failures:
   root_cause: missing_test
   prevention: Test every parameter a contract names (here the epoch) at a non-default value, not only the default
   gate: ''
+- id: F-004
+  key: manual:store:visible-half-created-file
+  source: gate
+  category: concurrency
+  summary: StoreFile::create made an empty file before sizing it, so a tailer could open a 0-byte cycle file; latent from cq-core-t02 until a faster writer (cq-perf-t02) hit the window
+  occurrences: 1
+  tasks: [cq-core-t02, cq-perf-t02]
+  samples: ["Corrupt(\"19700102F.cqr: 0 bytes is shorter than the file header\") in eight_threads_append_without_loss_or_tearing, 1 in ~15 runs"]
+  first_seen: '2026-12-11'
+  last_seen: '2026-12-11'
+  status: observed
+  root_cause: missing_test
+  prevention: Every file another process may open must appear whole (build under a temporary name, then link or rename); run concurrency tests in a loop (release build) before calling them green
+  gate: ''
