@@ -14,5 +14,5 @@ pub use appender::{Appender, WritingDocument};
 pub use error::{Error, Result};
 pub use queue::{ChronicleQueue, DEFAULT_BLOCK_SIZE, QueueBuilder};
 pub use roll_cycle::{FILE_SUFFIX, MAX_INDEX_COUNT, RollCycle, SUNDAY_00_00};
-pub use tailer::{ReadingDocument, Tailer};
+pub use tailer::{ReadingDocument, Tailer, TailerDirection, TailerState};
 pub use time::{SetTimeProvider, SystemTimeProvider, TimeProvider};
