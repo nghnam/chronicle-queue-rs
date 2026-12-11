@@ -17,6 +17,13 @@ A Rust port of Chronicle Queue's semantics (append-only, memory-mapped, rolling 
 - Unsafe code only in `src/store/`, each block with a `// SAFETY:` comment.
 - Unknown Java behaviour: say so in the PR; do not invent semantics. The spec wins over Java where they differ.
 
+## Lessons the gates now enforce (from `.factory/knowledge/failures.yaml`)
+
+- **F-001:** before the test commit, run `cargo fmt` and `cargo clippy --all-targets` on the new tests (stub the API so they compile). The acceptance lock tolerates a formatter re-wrapping locked lines, never a changed or commented-out line.
+- **F-003:** test every parameter a contract names at a non-default value too (an epoch other than 0, a roll cycle other than the default), not only the default.
+- **F-004:** a file another process may open must appear whole: build it under a temporary name, then link or rename it into place. Concurrency tests must pass 10 runs in a row in release (the unit_tests gate runs them).
+- **Performance:** the `bench` gate fails a metric that regresses more than 30%. `src/bin/cq-bench.rs` is protected: the benchmark is an evaluator, so a task cannot change what it measures.
+
 <!-- factory:begin -->
 ## Software factory
 

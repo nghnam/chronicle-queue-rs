@@ -33,7 +33,11 @@ guidance: ["AGENTS.md", "CLAUDE.md"]
 #   run_all_when: ["^src/core/"]         # changed-path regexes that run the whole suite instead
 
 # Commands for the unit_tests gate (omit for none).
-unit_tests: ["cargo fmt --check", "cargo test --lib"]
+unit_tests:
+  - "cargo fmt --check"
+  - "cargo test --lib"
+  # F-004: a race passed every gate for weeks. Concurrency tests count only when green 10 times in release.
+  - "for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -q --release --test concurrency || exit 1; done"
 
 # Models and step limits per role (plan, test, build, review, verify), over the shipped prompts' defaults.
 # A whole prompt can be replaced with .factory/agents/<planner|tester|builder|reviewer|verifier>.md.
@@ -119,14 +123,21 @@ e2e:
   run_new: "cargo test --test {target} {name} -- --exact"
   run_all: "cargo test --tests"
   run_all_when: ["^src/store/", "^Cargo.toml$"]
-protected: [".factory/**", "docs/spec/**", ".github/workflows/**"]
+protected: [".factory/**", "docs/spec/**", ".github/workflows/**", "src/bin/cq-bench.rs"]   # the benchmark is an evaluator
 zones:
   store: {paths: ["src/store/**"], autonomy: review_required, owners: ["@nghnam"]}
 ratchet:
   clippy: "cargo clippy --all-targets --message-format=short"
+bench:
+  queue:
+    command: "cargo run --release -q --bin cq-bench -- --gate --metrics"
+    tolerance: 0.30
+    higher_is_better: ["per_sec$"]
 policies:
   - {id: SPEC-001, description: "docs/spec is the human-owned specification; tasks never edit it", gate: protected_paths, owner: "@nghnam"}
   - {id: FMT-001, description: "Code is rustfmt-formatted", gate: unit_tests, owner: "@nghnam"}
   - {id: LINT-001, description: "No new clippy warnings", gate: clippy, owner: "@nghnam"}
   - {id: SCOPE-001, description: "A task changes only the paths in its contract's scope", gate: scope, owner: "@nghnam"}
+  - {id: PERF-001, description: "No benchmark metric regresses more than 30% (baseline: worst of several runs on the maintainer's machine)", gate: queue, owner: "@nghnam"}
+  - {id: RACE-001, description: "Concurrency tests are green 10 times in a row in release", gate: unit_tests, owner: "@nghnam"}
   - {id: STORE-001, description: "Changes to the store file format get the owner's review", gate: zones, owner: "@nghnam"}
